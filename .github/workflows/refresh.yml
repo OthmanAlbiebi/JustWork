@@ -1,0 +1,58 @@
+name: Update the website
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      timer: { description: 'Started by the timer', type: boolean, default: false }
+  push:
+    branches: [main]
+permissions: { contents: read, pages: write, id-token: write }
+jobs:
+  due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs: { go: '${{ steps.age.outputs.go }}' }
+    steps:
+      - id: age
+        env: { EVENT: "${{ inputs.timer && 'schedule' || github.event_name }}", SITE: 'https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/jobs.json' }
+        run: |
+          go=yes
+          if [ "$EVENT" = schedule ]; then
+            at=$(curl -fsSL --max-time 20 "$SITE?t=$(date +%s)" | jq -r '.updated // empty') || at=
+            if [ -n "$at" ]; then age=$(( ($(date +%s) - $(date -d "$at" +%s)) / 60 )); [ "$age" -lt 12 ] && go=no; fi
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+  publish:
+    needs: due
+    if: needs.due.outputs.go == 'yes'
+    concurrency: { group: site, cancel-in-progress: false }
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: '${{ github.repository_owner }}/JustWork-engine', token: '${{ secrets.ENGINE_KEY }}', path: engine, fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: ./engine/run.sh publish _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: _site }
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      - if: always() && steps.deploy.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: ./engine/run.sh discover
+  next:
+    needs: [due, publish]
+    if: always() && needs.due.outputs.go == 'yes'
+    concurrency: { group: timer, cancel-in-progress: true }
+    environment: timer
+    permissions: { actions: write }
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: gh workflow run refresh.yml --ref main -f timer=true
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
