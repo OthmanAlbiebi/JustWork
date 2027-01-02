@@ -29,7 +29,7 @@ jobs:
     concurrency: { group: site, cancel-in-progress: false }
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url || steps.again.outputs.page_url }}' }
     steps:
       - uses: actions/checkout@v4
         with: { repository: '${{ github.repository_owner }}/JustWork-engine', token: '${{ secrets.ENGINE_KEY }}', path: engine, fetch-depth: 0 }
@@ -40,8 +40,14 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with: { path: _site }
       - id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@v4
-      - if: always() && steps.deploy.outcome == 'success'
+      - if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+      - id: again
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+      - if: success()
         continue-on-error: true
         timeout-minutes: 5
         run: ./engine/run.sh discover
